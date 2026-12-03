@@ -52,8 +52,10 @@ import type {
 import { isKeywordTerm, isSupplementKeyword, mapRuns, markIds, parseRichText, plainText, toValues, withoutOwnSide } from './richText'
 import { markTextMatches, type TextMatcher } from './textMatch'
 
-function dataVersion(raw: RawServer): DataVersion {
-  return { version: raw.gamedataConst.dataVersion ?? '', downloadedAt: raw.downloadedAt }
+/** 版號和現有索引相同時沿用現有的下載時間:頁尾記的是這個版號第一次下載的時間。 */
+function dataVersion(raw: RawServer, previous: DataVersion | undefined): DataVersion {
+  const version = raw.gamedataConst.dataVersion ?? ''
+  return { version, downloadedAt: previous?.version === version ? previous.downloadedAt : raw.downloadedAt }
 }
 
 /** 維護者清單:關鍵字面板的分組,形狀同索引(術語或 sup.<id> 補充關鍵字都能排進任何一行)。沒列到的關鍵字歸到「未分組」。 */
@@ -122,6 +124,8 @@ export interface PendingReview {
 }
 
 export interface BuildInput extends PerServer<RawServer> {
+  /** 現有索引的資料版本;沒有現有索引時不帶。 */
+  previousVersions?: SearchIndex['versions']
   groups?: KeywordGroup[]
   supplements?: SupplementKeyword[]
   termMatches?: TermMatch[]
@@ -216,8 +220,9 @@ class Builder {
       if (forms.has(id)) op.name = `${op.name}(${PROFESSION_LABELS[op.profession]})`
       operators.push(op)
     }
-    const versions: SearchIndex['versions'] = { cn: dataVersion(cn) }
-    if (tw) versions.tw = dataVersion(tw)
+    const previous = this.input.previousVersions
+    const versions: SearchIndex['versions'] = { cn: dataVersion(cn, previous?.cn) }
+    if (tw) versions.tw = dataVersion(tw, previous?.tw)
     const keywords = this.keywords(operators)
     return {
       versions,
