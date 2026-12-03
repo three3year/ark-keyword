@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from 'vitest'
-import { politeFetch } from '../build/politeFetch'
+import { politeFetch as politeFetchWithJitter, randomJitter } from '../build/politeFetch'
 
 const URL = 'https://example.test/a.json'
+
+const politeFetch = (url: string) => politeFetchWithJitter(url, () => 1)
 
 function respond(status: number, headers: Record<string, string> = {}): Response {
   return new Response(status === 204 ? null : `body ${status}`, { status, headers })
@@ -22,7 +24,6 @@ let warn: MockInstance<typeof console.warn>
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.spyOn(Math, 'random').mockReturnValue(0.5)
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
@@ -65,10 +66,9 @@ describe('下載自動重試', () => {
     )
   })
 
-  test('等待時間乘上 0.5–1.5 的隨機倍數', async () => {
-    vi.mocked(Math.random).mockReturnValue(0)
+  test('等待時間乘上抖動倍數', async () => {
     stubFetch(500, 200)
-    const pending = politeFetch(URL)
+    const pending = politeFetchWithJitter(URL, () => 0.5)
     await vi.advanceTimersByTimeAsync(1000)
     expect((await pending).status).toBe(200)
     expect(warn.mock.calls[0][0]).toBe(`[下載] 500,1 秒後重試:${URL}`)
@@ -117,5 +117,15 @@ describe('下載自動重試', () => {
     expect(res.status).toBe(status)
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('預設的抖動倍數', () => {
+  test('在 0.5–1.5 之間', () => {
+    for (let i = 0; i < 100; i++) {
+      const jitter = randomJitter()
+      expect(jitter).toBeGreaterThanOrEqual(0.5)
+      expect(jitter).toBeLessThan(1.5)
+    }
   })
 })

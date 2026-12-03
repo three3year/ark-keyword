@@ -20,13 +20,13 @@ export function compareVersions(current: Partial<Record<Server, string>>, upstre
   }))
 }
 
-const LABELS: Record<Server, string> = { cn: '陸服', tw: '台服' }
+export const SERVER_LABELS: Record<Server, string> = { cn: '陸服', tw: '台服' }
 
 export function upstreamReport(statuses: VersionStatus[]): { lines: string[]; githubOutput: string } {
   const lines = statuses.map(
-    (s) => `${LABELS[s.server]}:索引 ${s.current ?? '(無)'},上游 ${s.upstream},${s.updated ? '有新版' : '已是最新'}`,
+    (s) => `${SERVER_LABELS[s.server]}:索引 ${s.current ?? '(無)'},上游 ${s.upstream},${s.updated ? '有新版' : '已是最新'}`,
   )
-  const updated = statuses.filter((s) => s.updated).map((s) => LABELS[s.server])
+  const updated = statuses.filter((s) => s.updated).map((s) => SERVER_LABELS[s.server])
   lines.push(updated.length > 0 ? `結果:有新版(${updated.join('、')})` : '結果:已是最新')
   const githubOutput = [`updated=${updated.length > 0}`, ...statuses.map((s) => `${s.server}=${s.upstream}`)]
     .map((line) => `${line}\n`)

@@ -3,12 +3,11 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { OperatorFile, SearchIndex, Server } from '../src/core/types'
 import type { AuditSeeds } from './audit'
-import type { BuildInput, KeywordGroup, Overrides, PowerList, SupplementKeyword, TermMatch } from './buildIndex'
-import { OPERATORS_DIR, ROOT } from './paths'
+import type { BuildInput, KeywordGroup, Overrides, PowerList, PreviousBuild, SupplementKeyword, TermMatch } from './buildIndex'
+import { INDEX_FILE, OPERATORS_DIR, ROOT } from './paths'
 import type { RawServer } from './raw'
 
 export const CACHE = join(ROOT, '.cache', 'raw')
-const INDEX = join(ROOT, 'public', 'data', 'index.json')
 
 /** 快取裡記錄某個伺服器資料下載時間的檔案。 */
 export const DOWNLOADED_AT = 'downloaded_at.txt'
@@ -44,24 +43,27 @@ export function readData<T>(name: string): Promise<T> {
   return readJson<T>(join(ROOT, 'data', `${name}.json`))
 }
 
-async function loadPreviousOperatorFiles(): Promise<OperatorFile[]> {
-  if (!existsSync(OPERATORS_DIR)) return []
-  const names = (await readdir(OPERATORS_DIR)).filter((name) => name.endsWith('.json'))
-  return Promise.all(names.map((name) => readJson<OperatorFile>(join(OPERATORS_DIR, name))))
+export interface LoadedPreviousBuild extends PreviousBuild {
+  /** 幹員檔資料夾裡現有的檔名;寫出新幹員檔時刪掉這次沒有的。 */
+  operatorFileNames: string[]
 }
 
-async function previousVersions(): Promise<SearchIndex['versions'] | undefined> {
-  return existsSync(INDEX) ? (await readJson<SearchIndex>(INDEX)).versions : undefined
+async function loadPreviousBuild(): Promise<LoadedPreviousBuild> {
+  const versions = existsSync(INDEX_FILE) ? (await readJson<SearchIndex>(INDEX_FILE)).versions : undefined
+  const operatorFileNames = existsSync(OPERATORS_DIR) ? await readdir(OPERATORS_DIR) : []
+  const operatorFiles = await Promise.all(
+    operatorFileNames.filter((name) => name.endsWith('.json')).map((name) => readJson<OperatorFile>(join(OPERATORS_DIR, name))),
+  )
+  return { versions, operatorFiles, operatorFileNames }
 }
 
-export async function loadBuildInput(): Promise<Required<Omit<BuildInput, 'previousVersions'>> & Pick<BuildInput, 'previousVersions'>> {
+export async function loadBuildInput(): Promise<Required<BuildInput> & { previous: LoadedPreviousBuild }> {
   return {
-    previousVersions: await previousVersions(),
+    previous: await loadPreviousBuild(),
     cn: await loadServer('cn'),
     tw: await loadServer('tw'),
     groups: await readData<KeywordGroup[]>('keyword-groups'),
     overrides: await readData<Overrides>('effect-overrides'),
-    previousOperatorFiles: await loadPreviousOperatorFiles(),
     supplements: await readData<SupplementKeyword[]>('supplementary-keywords'),
     termMatches: await readData<TermMatch[]>('term-matches'),
     excludedTerms: await readData<string[]>('excluded-terms'),
