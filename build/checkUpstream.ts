@@ -1,11 +1,12 @@
 // 維護者在本機執行:比對陸服、台服上游的資料版本與目前索引(public/data/index.json)。
 //   npm run check-upstream
 // 只下載兩服含資料版號的 gamedata_const.json。最後一行是「結果:已是最新」或「結果:有新版(…)」。
-import { readFile } from 'node:fs/promises'
+// 在 GitHub Actions 裡另把結果(updated、cn、tw)附加到 $GITHUB_OUTPUT,供 workflow 判斷。
+import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RawGamedataConst } from './raw'
 import { politeFetch } from './politeFetch'
-import { compareVersions } from './upstream'
+import { compareVersions, upstreamReport } from './upstream'
 import { DATA_SOURCES, rawBase } from '../src/core/sources'
 import type { SearchIndex, Server } from '../src/core/types'
 
@@ -27,10 +28,9 @@ async function main() {
   const index = JSON.parse(await readFile(INDEX, 'utf8')) as SearchIndex
   const [cn, tw] = await Promise.all([upstreamVersion('cn'), upstreamVersion('tw')])
   const statuses = compareVersions({ cn: index.versions.cn.version, tw: index.versions.tw?.version }, { cn, tw })
-  for (const s of statuses)
-    console.log(`${LABELS[s.server]}:索引 ${s.current ?? '(無)'},上游 ${s.upstream},${s.updated ? '有新版' : '已是最新'}`)
-  const updated = statuses.filter((s) => s.updated).map((s) => LABELS[s.server])
-  console.log(updated.length > 0 ? `結果:有新版(${updated.join('、')})` : '結果:已是最新')
+  const report = upstreamReport(statuses)
+  for (const line of report.lines) console.log(line)
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, report.githubOutput)
 }
 
 main().catch((err) => {

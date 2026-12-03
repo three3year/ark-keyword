@@ -1,23 +1,33 @@
-# 推上 main 時建置並部署到 GitHub Pages(repo 設定 Pages 來源須為「GitHub Actions」)
+# 建置並部署到 GitHub Pages(repo 設定 Pages 來源須為「GitHub Actions」)。
+# - 推上 main:建置網站並部署。
+# - 排程(每天 04:00 台灣時間)與 main 上的手動觸發:檢查上游版本;沒有新版就結束,
+#   有新版就建置索引、跑全部測試,通過後由 github-actions[bot] commit 到 main 並部署。
+#   用 GITHUB_TOKEN push 不會再觸發 push 事件,所以部署在同一次執行裡完成。
+# - main 以外的分支手動觸發:只建置網站,不檢查上游、不 commit、不部署。
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 20 * * *"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# 排隊、不取消進行中的執行,避免排程的 commit 被中途打斷。
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      updated: ${{ steps.upstream.outputs.updated }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,14 +35,57 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
+
+      - name: 檢查上游版本
+        id: upstream
+        if: github.event_name != 'push' && github.ref == 'refs/heads/main'
+        run: npm run check-upstream
+
+      - name: 建置索引
+        if: steps.upstream.outputs.updated == 'true'
+        run: npm run build-index
+
+      - name: 單元測試
+        if: steps.upstream.outputs.updated == 'true'
+        run: npm test
+
+      - name: 建置網站
+        if: github.event_name == 'push' || github.ref != 'refs/heads/main' || steps.upstream.outputs.updated == 'true'
+        run: npm run build
+
+      - name: 安裝 Playwright 瀏覽器
+        if: steps.upstream.outputs.updated == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: e2e 測試
+        if: steps.upstream.outputs.updated == 'true'
+        run: npm run test:e2e
+
+      # push 被拒(這期間有人 push 過)也算失敗;隔天版號仍不同,會自動重跑。
+      - name: commit 新資料到 main
+        if: steps.upstream.outputs.updated == 'true'
+        env:
+          CN: ${{ steps.upstream.outputs.cn }}
+          TW: ${{ steps.upstream.outputs.tw }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data public/avatars public/skill-icons data/effect-overrides.json
+          git commit -m "data: 更新至陸服 ${CN}、台服 ${TW}"
+          git push origin HEAD:main
+
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'push' || github.ref != 'refs/heads/main' || steps.upstream.outputs.updated == 'true'
         with:
           path: dist
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || needs.build.outputs.updated == 'true')
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
