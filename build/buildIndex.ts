@@ -101,8 +101,18 @@ export function listedPowerIds(list: PowerList): PowerId[] {
   return list.flat().map((item) => powerListEntry(item).id)
 }
 
-/** 效果類型覆寫檔:以「敘述文字雜湊:關鍵字」為鍵,建置時優先於規則判定。types 為空表示複核後判定沒有效果類型。 */
-export type Overrides = Record<string, { types: EffectType[]; reviewed: boolean; note?: string }>
+/**
+ * 效果類型覆寫檔:以「敘述文字雜湊:關鍵字」為鍵,建置時不論是否已複核都優先於規則判定。types 為空表示複核後判定沒有效果類型。
+ * 未複核的紀錄是文字改變時沿用同位置上一版判定而來,oldText 是最後一次複核過的文字。
+ */
+export type Overrides = Record<string, OverrideRecord>
+
+export interface OverrideRecord {
+  types: EffectType[]
+  reviewed: boolean
+  note?: string
+  oldText?: string
+}
 
 /** 覆寫檔的文字格式:依鍵排序、一筆一行,讓版控 diff 穩定好讀。 */
 export function formatOverrides(overrides: Overrides): string {
@@ -121,6 +131,8 @@ export interface PendingReview {
   text: string
   /** 這段敘述出現的位置,例如「char_002_amiya 技能1 m3」。 */
   where: string[]
+  /** 覆寫檔裡未複核的紀錄:沿用的效果類型,與最後一次複核過的文字。 */
+  inherited?: { types: EffectType[]; oldText: string }
 }
 
 export interface BuildInput extends PerServer<RawServer> {
@@ -130,6 +142,8 @@ export interface BuildInput extends PerServer<RawServer> {
   supplements?: SupplementKeyword[]
   termMatches?: TermMatch[]
   overrides?: Overrides
+  /** 上一版的幹員檔:文字改變的配對沿用同位置上一版的複核判定。沒有時不沿用。 */
+  previousOperatorFiles?: OperatorFile[]
   /** 維護者清單:談不上效果類型、不當關鍵字的術語 id(隊伍名等);敘述中顯示為一般文字。 */
   excludedTerms?: string[]
   /** 維護者對照:幹員 id → PRTS 頁名。陸服名與其他幹員重複(例如阿米婭的職業形態)時必填。 */
@@ -147,6 +161,8 @@ export interface BuildOutput {
   warnings: string[]
   pending: PendingReview[]
   suspects: Suspect[]
+  /** 新的覆寫檔內容:加上沿用來的未複核紀錄,刪掉這次沒有配對用到的未複核紀錄。 */
+  overrides: Overrides
 }
 
 const UNGROUPED = '未分組'
@@ -174,8 +190,18 @@ class Builder {
   readonly keywordTerms: Set<string>
   readonly listedPowerIds: PowerId[]
   readonly cnPowerIdByName: Map<string, PowerId>
+  /** 建置中的覆寫檔:輸入的覆寫檔加上沿用來的紀錄。 */
+  readonly overrides: Overrides
+  /** 這次建置有配對用到的覆寫鍵。 */
+  readonly usedOverrides = new Set<string>()
+  /** 位置 → 上一版在該位置的判定來源文字。 */
+  readonly previousSources: Map<string, string>
+  /** 正在建置的幹員;召喚物的敘述也歸在它底下。 */
+  operatorId = ''
 
   constructor(readonly input: BuildInput) {
+    this.overrides = { ...input.overrides }
+    this.previousSources = judgementSources(input.previousOperatorFiles ?? [])
     this.excluded = new Set(input.excludedTerms)
     const dicts = [input.cn.gamedataConst.termDescriptionDict, input.tw?.gamedataConst.termDescriptionDict ?? {}]
     this.keywordTerms = new Set(dicts.flatMap((d) => Object.keys(d)).filter((id) => isKeywordTerm(id, this.excluded)))
@@ -269,6 +295,7 @@ class Builder {
   }
 
   operator(id: string, char: RawCharacter): IndexOperator {
+    this.operatorId = id
     const twChar = this.char('tw', id)
     const modules = this.modules(id)
     const entries: IndexEntry[] = []
@@ -576,7 +603,9 @@ class Builder {
     const cnRuns = produce('cn')
     if (!cnRuns) return undefined
     const where = whereOf(owner, entry, head)
-    const cnPaired = this.finish(cnRuns, 'cn', where)
+    const summon = owner === this.operatorId ? undefined : owner
+    const position = (server: Server) => positionOf(this.operatorId, { ...entry, summon }, head, server)
+    const cnPaired = this.finish(cnRuns, 'cn', where, position('cn'))
     const stage: IndexStage = { ...head, cn: withoutEmptySupplements(cnPaired) }
     const twOfficial = this.input.tw ? produce('tw') : undefined
     if (twOfficial) {
@@ -588,7 +617,7 @@ class Builder {
         stage.twSame = true
         this.warnTwOverrideMismatch(marked, cnPaired.hits, where)
       } else {
-        stage.tw = withoutEmptySupplements(this.finish(twRuns, 'tw', `${where}(台服)`))
+        stage.tw = withoutEmptySupplements(this.finish(twRuns, 'tw', `${where}(台服)`, position('tw')))
       }
       this.warnMissingFromCn(expected, stage.tw.runs, where)
     }
@@ -645,24 +674,47 @@ class Builder {
 
   /**
    * 解析完成的 runs → 索引文字:標出補充關鍵字,判定每個關鍵字的效果類型
-   * (覆寫檔優先,否則用規則判定,判定不出時為空清單;覆寫檔沒有的配對列入待複核清單)。
+   * (覆寫檔優先,否則用規則判定,判定不出時為空清單)。覆寫檔沒有的配對,
+   * 若同位置上一版的判定來源文字有紀錄,沿用它並寫一筆未複核紀錄。
+   * 覆寫檔沒有、或紀錄未複核的配對列入待複核清單。
    */
-  finish(parsed: Run[], server: Server, where: string): IndexText {
+  finish(parsed: Run[], server: Server, where: string, position: string): IndexText {
     const runs = markTextMatches(parsed, this.matchers[server])
     const text = plainText(runs)
     const hash = textHash(text)
     const hits: IndexText['hits'] = {}
     for (const [keyword, ruleTypes] of Object.entries(ruleEffectTypes(runs))) {
       const key = `${hash}:${keyword}`
-      const override = this.input.overrides?.[key]
+      const override = this.overrides[key] ?? this.inherit(key, keyword, position)
+      if (override) this.usedOverrides.add(key)
       hits[keyword] = override ? sortTypes(override.types) : ruleTypes
-      if (override) continue
+      if (override?.reviewed) continue
       const pending = this.pending.get(key)
       if (pending) {
         if (!pending.where.includes(where)) pending.where.push(where)
-      } else this.pending.set(key, { key, keyword, ruleTypes, text, where: [where] })
+        continue
+      }
+      const item: PendingReview = { key, keyword, ruleTypes, text, where: [where] }
+      if (override) item.inherited = { types: sortTypes(override.types), oldText: override.oldText ?? '' }
+      this.pending.set(key, item)
     }
     return { runs, hits }
+  }
+
+  /** 同位置上一版的判定來源文字與同一關鍵字在覆寫檔有紀錄時,以新鍵寫一筆未複核紀錄並回傳。 */
+  inherit(key: string, keyword: string, position: string): OverrideRecord | undefined {
+    const oldText = this.previousSources.get(position)
+    if (oldText === undefined) return undefined
+    const source = this.overrides[`${textHash(oldText)}:${keyword}`]
+    if (!source) return undefined
+    const record: OverrideRecord = { types: source.types, reviewed: false, oldText: source.reviewed ? oldText : (source.oldText ?? oldText) }
+    this.overrides[key] = record
+    return record
+  }
+
+  /** 新的覆寫檔內容:刪掉這次沒有配對用到的未複核紀錄,已複核的不刪。 */
+  finalOverrides(): Overrides {
+    return Object.fromEntries(Object.entries(this.overrides).filter(([key, o]) => o.reviewed || this.usedOverrides.has(key)))
   }
 
   // ---------- 關鍵字 ----------
@@ -716,6 +768,29 @@ class Builder {
 /** 警告訊息裡標出台服的文字,方便和陸服的同一段區分。 */
 function serverPrefix(server: Server): string {
   return server === 'tw' ? '台服' : ''
+}
+
+/** 一個階段在某個伺服器的位置:幹員、召喚物、條目、階段、伺服器。每個階段唯一,比待複核清單的 where 細。 */
+function positionOf(
+  operator: string,
+  entry: Pick<IndexEntry, 'kind' | 'no' | 'summon'>,
+  stage: Pick<IndexStage, 'kind' | 'module'>,
+  server: Server,
+): string {
+  return [operator, entry.summon ?? '', entry.kind, entry.no ?? '', stage.kind, stage.module ?? '', server].join(' ')
+}
+
+/** 上一版各位置的判定來源文字:該位置的文字;台服沿用陸服判定的位置用同位置的陸服文字。 */
+function judgementSources(files: OperatorFile[]): Map<string, string> {
+  const sources = new Map<string, string>()
+  for (const file of files)
+    for (const entry of file.entries)
+      for (const stage of entry.stages) {
+        const cn = plainText(stage.cn.runs)
+        sources.set(positionOf(file.id, entry, stage, 'cn'), cn)
+        if (stage.tw) sources.set(positionOf(file.id, entry, stage, 'tw'), stage.twSame ? cn : plainText(stage.tw.runs))
+      }
+  return sources
 }
 
 function supplementId(s: SupplementKeyword): string {
@@ -895,7 +970,14 @@ export function buildIndex(input: BuildInput): BuildOutput {
   const builder = new Builder(input)
   const index = builder.build()
   const suspects = auditSuspects(builder.operatorFiles, auditTargets(input, builder.keywordTerms, builder.warn))
-  return { index, operatorFiles: builder.operatorFiles, warnings: builder.warnings, pending: [...builder.pending.values()], suspects }
+  return {
+    index,
+    operatorFiles: builder.operatorFiles,
+    warnings: builder.warnings,
+    pending: [...builder.pending.values()],
+    suspects,
+    overrides: builder.finalOverrides(),
+  }
 }
 
 /**

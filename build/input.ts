@@ -1,11 +1,11 @@
-// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料、data/ 的維護者清單,加上現有索引的資料版本。
-import { readFile, stat } from 'node:fs/promises'
+// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料、data/ 的維護者清單,加上現有索引的資料版本與現有的幹員檔。
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SearchIndex, Server } from '../src/core/types'
+import type { OperatorFile, SearchIndex, Server } from '../src/core/types'
 import type { AuditSeeds } from './audit'
 import type { BuildInput, KeywordGroup, Overrides, PowerList, SupplementKeyword, TermMatch } from './buildIndex'
-import { ROOT } from './paths'
+import { OPERATORS_DIR, ROOT } from './paths'
 import type { RawServer } from './raw'
 
 export const CACHE = join(ROOT, '.cache', 'raw')
@@ -45,6 +45,13 @@ export function readData<T>(name: string): Promise<T> {
   return readJson<T>(join(ROOT, 'data', `${name}.json`))
 }
 
+/** 上一版的幹員檔:寫出新幹員檔前資料夾裡現有的;還沒建置過時為空。 */
+async function loadPreviousOperatorFiles(): Promise<OperatorFile[]> {
+  if (!existsSync(OPERATORS_DIR)) return []
+  const names = (await readdir(OPERATORS_DIR)).filter((name) => name.endsWith('.json'))
+  return Promise.all(names.map((name) => readJson<OperatorFile>(join(OPERATORS_DIR, name))))
+}
+
 /** 現有索引的資料版本;還沒有索引時為 undefined。 */
 async function previousVersions(): Promise<SearchIndex['versions'] | undefined> {
   return existsSync(INDEX) ? (await readJson<SearchIndex>(INDEX)).versions : undefined
@@ -57,6 +64,7 @@ export async function loadBuildInput(): Promise<Required<Omit<BuildInput, 'previ
     tw: await loadServer('tw'),
     groups: await readData<KeywordGroup[]>('keyword-groups'),
     overrides: await readData<Overrides>('effect-overrides'),
+    previousOperatorFiles: await loadPreviousOperatorFiles(),
     supplements: await readData<SupplementKeyword[]>('supplementary-keywords'),
     termMatches: await readData<TermMatch[]>('term-matches'),
     excludedTerms: await readData<string[]>('excluded-terms'),
