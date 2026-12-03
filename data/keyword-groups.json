@@ -2,7 +2,7 @@
   {
     "name": "控場",
     "rows": [
-      ["sup.slow", "ba.sluggish", "ba.root", "ba.stun", "ba.sleep", "ba.slowdown", "ba.frozen"],
+      ["sup.slow", "ba.sluggish", "ba.root", "ba.stun", "ba.sleep", "ba.nightmare", "ba.slowdown", "ba.frozen"],
       ["sup.knockback", "sup.pull", "ba.levitate", "ba.groundbind", "ba.tremble", "ba.attract", "ba.palsy", "ba.fear"]
     ]
   },

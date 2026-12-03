@@ -570,5 +570,8 @@
   "tw sup.defdown 離縮短，攻擊力和防禦力+#，阻擋數",
   "cn sup.defdown 攻击力、防御力和生命上限各+#",
   "tw sup.defdown 攻擊力、防禦力和生命上限各+#",
-  "tw sup.defdown 方單位的攻擊力和防禦力+#，技能開啟"
+  "tw sup.defdown 方單位的攻擊力和防禦力+#，技能開啟",
+  "cn sup.pull 被通缉，受到来自拉特兰干员的伤害提",
+  "cn sup.resdown #（+#）法术抗性（最多叠加#（",
+  "cn sup.resdown 其#（+#）法术抗性（最多叠加#（"
 ]
