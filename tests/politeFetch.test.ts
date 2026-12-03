@@ -7,7 +7,6 @@ function respond(status: number, headers: Record<string, string> = {}): Response
   return new Response(status === 204 ? null : `body ${status}`, { status, headers })
 }
 
-/** 依序回傳給定的結果;Error 代表網路錯誤。 */
 function stubFetch(...results: (number | Response | Error)[]) {
   const fn = vi.fn(async () => {
     const next = results.shift()
@@ -23,7 +22,7 @@ let warn: MockInstance<typeof console.warn>
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.spyOn(Math, 'random').mockReturnValue(0.5) // 隨機倍數固定為 1
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 

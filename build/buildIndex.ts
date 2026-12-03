@@ -52,7 +52,6 @@ import type {
 import { isKeywordTerm, isSupplementKeyword, mapRuns, markIds, parseRichText, plainText, toValues, withoutOwnSide } from './richText'
 import { markTextMatches, type TextMatcher } from './textMatch'
 
-/** 版號和現有索引相同時沿用現有的下載時間:頁尾記的是這個版號第一次下載的時間。 */
 function dataVersion(raw: RawServer, previous: DataVersion | undefined): DataVersion {
   const version = raw.gamedataConst.dataVersion ?? ''
   return { version, downloadedAt: previous?.version === version ? previous.downloadedAt : raw.downloadedAt }
@@ -101,10 +100,6 @@ export function listedPowerIds(list: PowerList): PowerId[] {
   return list.flat().map((item) => powerListEntry(item).id)
 }
 
-/**
- * 效果類型覆寫檔:以「敘述文字雜湊:關鍵字」為鍵,建置時不論是否已複核都優先於規則判定。types 為空表示複核後判定沒有效果類型。
- * 未複核的紀錄是文字改變時沿用同位置上一版判定而來,oldText 是最後一次複核過的文字。
- */
 export type Overrides = Record<string, OverrideRecord>
 
 export interface OverrideRecord {
@@ -131,18 +126,15 @@ export interface PendingReview {
   text: string
   /** 這段敘述出現的位置,例如「char_002_amiya 技能1 m3」。 */
   where: string[]
-  /** 覆寫檔裡未複核的紀錄:沿用的效果類型,與最後一次複核過的文字。 */
   inherited?: { types: EffectType[]; oldText: string }
 }
 
 export interface BuildInput extends PerServer<RawServer> {
-  /** 現有索引的資料版本;沒有現有索引時不帶。 */
   previousVersions?: SearchIndex['versions']
   groups?: KeywordGroup[]
   supplements?: SupplementKeyword[]
   termMatches?: TermMatch[]
   overrides?: Overrides
-  /** 上一版的幹員檔:文字改變的配對沿用同位置上一版的複核判定。沒有時不沿用。 */
   previousOperatorFiles?: OperatorFile[]
   /** 維護者清單:談不上效果類型、不當關鍵字的術語 id(隊伍名等);敘述中顯示為一般文字。 */
   excludedTerms?: string[]
@@ -161,7 +153,6 @@ export interface BuildOutput {
   warnings: string[]
   pending: PendingReview[]
   suspects: Suspect[]
-  /** 新的覆寫檔內容:加上沿用來的未複核紀錄,刪掉這次沒有配對用到的未複核紀錄。 */
   overrides: Overrides
 }
 
@@ -190,13 +181,9 @@ class Builder {
   readonly keywordTerms: Set<string>
   readonly listedPowerIds: PowerId[]
   readonly cnPowerIdByName: Map<string, PowerId>
-  /** 建置中的覆寫檔:輸入的覆寫檔加上沿用來的紀錄。 */
   readonly overrides: Overrides
-  /** 這次建置有配對用到的覆寫鍵。 */
   readonly usedOverrides = new Set<string>()
-  /** 位置 → 上一版在該位置的判定來源文字。 */
   readonly previousSources: Map<string, string>
-  /** 正在建置的幹員;召喚物的敘述也歸在它底下。 */
   operatorId = ''
 
   constructor(readonly input: BuildInput) {
@@ -672,12 +659,6 @@ class Builder {
     }
   }
 
-  /**
-   * 解析完成的 runs → 索引文字:標出補充關鍵字,判定每個關鍵字的效果類型
-   * (覆寫檔優先,否則用規則判定,判定不出時為空清單)。覆寫檔沒有的配對,
-   * 若同位置上一版的判定來源文字有紀錄,沿用它並寫一筆未複核紀錄。
-   * 覆寫檔沒有、或紀錄未複核的配對列入待複核清單。
-   */
   finish(parsed: Run[], server: Server, where: string, position: string): IndexText {
     const runs = markTextMatches(parsed, this.matchers[server])
     const text = plainText(runs)
@@ -701,7 +682,6 @@ class Builder {
     return { runs, hits }
   }
 
-  /** 同位置上一版的判定來源文字與同一關鍵字在覆寫檔有紀錄時,以新鍵寫一筆未複核紀錄並回傳。 */
   inherit(key: string, keyword: string, position: string): OverrideRecord | undefined {
     const oldText = this.previousSources.get(position)
     if (oldText === undefined) return undefined
@@ -712,7 +692,6 @@ class Builder {
     return record
   }
 
-  /** 新的覆寫檔內容:刪掉這次沒有配對用到的未複核紀錄,已複核的不刪。 */
   finalOverrides(): Overrides {
     return Object.fromEntries(Object.entries(this.overrides).filter(([key, o]) => o.reviewed || this.usedOverrides.has(key)))
   }
@@ -770,7 +749,6 @@ function serverPrefix(server: Server): string {
   return server === 'tw' ? '台服' : ''
 }
 
-/** 一個階段在某個伺服器的位置:幹員、召喚物、條目、階段、伺服器。每個階段唯一,比待複核清單的 where 細。 */
 function positionOf(
   operator: string,
   entry: Pick<IndexEntry, 'kind' | 'no' | 'summon'>,
@@ -780,7 +758,6 @@ function positionOf(
   return [operator, entry.summon ?? '', entry.kind, entry.no ?? '', stage.kind, stage.module ?? '', server].join(' ')
 }
 
-/** 上一版各位置的判定來源文字:該位置的文字;台服沿用陸服判定的位置用同位置的陸服文字。 */
 function judgementSources(files: OperatorFile[]): Map<string, string> {
   const sources = new Map<string, string>()
   for (const file of files)

@@ -94,7 +94,6 @@ async function main() {
   console.log(`索引:${index.operators.length} 位幹員、${index.keywords.length} 個關鍵字,${(json.length / 1024).toFixed(0)} KB`)
   console.log(`幹員檔:${files.size} 個;技能圖示:${icons.size} 個`)
 
-  // 覆寫檔:沿用來的未複核紀錄寫進去,沒有配對用到的未複核紀錄刪掉
   await writeFile(OVERRIDES_FILE, formatOverrides(overrides))
   await mkdir(REVIEW_DIR, { recursive: true })
   await writeFile(join(REVIEW_DIR, 'pending-review.json'), JSON.stringify(pending, null, 1))

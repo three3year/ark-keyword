@@ -1,4 +1,3 @@
-// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料、data/ 的維護者清單,加上現有索引的資料版本與現有的幹員檔。
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -45,14 +44,12 @@ export function readData<T>(name: string): Promise<T> {
   return readJson<T>(join(ROOT, 'data', `${name}.json`))
 }
 
-/** 上一版的幹員檔:寫出新幹員檔前資料夾裡現有的;還沒建置過時為空。 */
 async function loadPreviousOperatorFiles(): Promise<OperatorFile[]> {
   if (!existsSync(OPERATORS_DIR)) return []
   const names = (await readdir(OPERATORS_DIR)).filter((name) => name.endsWith('.json'))
   return Promise.all(names.map((name) => readJson<OperatorFile>(join(OPERATORS_DIR, name))))
 }
 
-/** 現有索引的資料版本;還沒有索引時為 undefined。 */
 async function previousVersions(): Promise<SearchIndex['versions'] | undefined> {
   return existsSync(INDEX) ? (await readJson<SearchIndex>(INDEX)).versions : undefined
 }

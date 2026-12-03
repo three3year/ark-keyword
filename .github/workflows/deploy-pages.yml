@@ -1,9 +1,5 @@
-# 建置並部署到 GitHub Pages(repo 設定 Pages 來源須為「GitHub Actions」)。
-# - 推上 main:建置網站並部署。
-# - 排程(每天 04:00 台灣時間)與 main 上的手動觸發:檢查上游版本;沒有新版就結束,
-#   有新版就建置索引、跑全部測試,通過後由 github-actions[bot] commit 到 main 並部署。
-#   用 GITHUB_TOKEN push 不會再觸發 push 事件,所以部署在同一次執行裡完成。
-# - main 以外的分支手動觸發:只建置網站,不檢查上游、不 commit、不部署。
+# repo 設定 Pages 來源須為「GitHub Actions」。
+# 用 GITHUB_TOKEN push 不會再觸發 push 事件,所以部署在同一次執行裡完成。
 name: Deploy to GitHub Pages
 
 on:
@@ -16,7 +12,6 @@ on:
 permissions:
   contents: read
 
-# 排隊、不取消進行中的執行,避免排程的 commit 被中途打斷。
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -61,7 +56,6 @@ jobs:
         if: steps.upstream.outputs.updated == 'true'
         run: npm run test:e2e
 
-      # push 被拒(這期間有人 push 過)也算失敗;隔天版號仍不同,會自動重跑。
       - name: commit 新資料到 main
         if: steps.upstream.outputs.updated == 'true'
         env:

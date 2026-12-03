@@ -1,7 +1,6 @@
 // 維護者在本機執行:比對陸服、台服上游的資料版本與目前索引(public/data/index.json)。
 //   npm run check-upstream
 // 只下載兩服含資料版號的 gamedata_const.json。最後一行是「結果:已是最新」或「結果:有新版(…)」。
-// 在 GitHub Actions 裡另把結果(updated、cn、tw)附加到 $GITHUB_OUTPUT,供 workflow 判斷。
 import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RawGamedataConst } from './raw'

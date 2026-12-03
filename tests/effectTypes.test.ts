@@ -218,16 +218,13 @@ describe('文字改變時沿用複核判定', () => {
   type Previous = { operatorFiles: OperatorFile[]; overrides: Overrides }
   const REVIEWED = '使敌人<$ba.cold>寒冷</>'
   const REVIEWED_TEXT = '使敌人寒冷'
-  /** 規則判定為施加;複核成利用,才看得出沿用。 */
   const REVIEWED_TYPES: EffectType[] = ['exploit']
 
-  /** 建置一次,把唯一的配對複核成利用,再建置成「上一版」。 */
   function reviewed(cn: RawServer, tw?: RawServer): Previous {
     const overrides: Overrides = { [overrideKeyOf(cn)]: { types: REVIEWED_TYPES, reviewed: true } }
     return buildIndex({ cn, tw, overrides })
   }
 
-  /** 把上一版的幹員檔與覆寫檔餵回去再建置。 */
   function rebuild(previous: Previous, cn: RawServer, tw?: RawServer, overrides = previous.overrides) {
     return buildIndex({ cn, tw, previousOperatorFiles: previous.operatorFiles, overrides })
   }

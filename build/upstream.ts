@@ -22,10 +22,6 @@ export function compareVersions(current: Partial<Record<Server, string>>, upstre
 
 const LABELS: Record<Server, string> = { cn: '陸服', tw: '台服' }
 
-/**
- * 上游版本檢查的報告。lines 是印出的行(最後一行是結果);
- * githubOutput 是在 CI 裡附加到 $GITHUB_OUTPUT 的內容:是否有新版與兩服的上游版號。
- */
 export function upstreamReport(statuses: VersionStatus[]): { lines: string[]; githubOutput: string } {
   const lines = statuses.map(
     (s) => `${LABELS[s.server]}:索引 ${s.current ?? '(無)'},上游 ${s.upstream},${s.updated ? '有新版' : '已是最新'}`,
