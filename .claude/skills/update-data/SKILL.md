@@ -1,6 +1,6 @@
 ---
 name: update-data
-description: 更新陸服、台服遊戲資料:比對上游版本、建置索引、效果類型複核、新術語分組、新警告、新疑似漏標、測試,最後一個 commit。
+description: 更新陸服、台服遊戲資料:同步 CI 的 commit、比對上游版本、建置索引,有新版或待處理項目時再做效果類型複核、新術語分組、新警告、新疑似漏標、測試,最後一個 commit。
 disable-model-invocation: true
 ---
 
@@ -10,18 +10,21 @@ disable-model-invocation: true
 
 每個指令都看結束碼:非 0 就**停下**,原樣回報錯誤訊息,怎麼修由維護者決定(例如 `data/prts-pages.json` 缺頁名)。PowerShell 會把建置的警告輸出顯示成紅色錯誤區塊,結束碼 0 就是成功。
 
-## 1. 比對上游版本
+## 1. 同步並比對上游版本
 
-執行 `npm run check-upstream`,記下兩服的索引版號與上游版號(摘要與 commit 訊息要用)。
-
-- 最後一行是「結果:已是最新」,而且維護者沒有說「強制」:回報「已是最新」與兩服版號,結束。
-- 有新版,或維護者說「強制」:往下。
+執行 `git pull`,拿到 CI 自動更新的 commit。再執行 `npm run check-upstream`,記下兩服的索引版號、上游版號與是否有新版(摘要與 commit 訊息要用)。一律往第 2 步。
 
 ## 2. 下載並建置索引
 
-執行 `npm run build-index`。
+執行 `npm run build-index`。記下輸出裡的待複核配對數(其中沿用判定的數目)、新警告與已消失的已知警告則數、新疑似漏標與已消失的已知疑似漏標則數,並看 `public/data/index.json` 的 `groups` 有沒有名稱為「未分組」的分組。
 
-完成:結束碼 0,記下輸出裡的待複核配對數、新警告則數與新疑似漏標則數。
+以下任一成立就往下:
+
+- 第 1 步有任一服有新版。
+- 有待處理項目:待複核配對、未分組、新警告、已消失的已知警告、新疑似漏標、已消失的已知疑似漏標,任一不是 0。
+- 維護者說「強制」。
+
+都不成立:回報「已是最新,沒有待處理項目」與兩服版號,結束。這時 `git status` 應該沒有改動;有改動就**停下**,列出改動的檔案給維護者。
 
 ## 3. 效果類型複核
 
@@ -29,7 +32,7 @@ disable-model-invocation: true
 
 每一筆依 `GLOSSARY.md` 的「效果類型」定義判定 `types`(`apply`/`exploit`/`counter`,可多種),寧缺勿濫:談不上任何一種就是空清單。判定時也看關鍵字的定義(`public/data/index.json` 的 `keywords`):敘述不具有定義所說的效果就判成空清單,例如只回自身技力的敘述對友方技力回復。
 
-**停下**:每一筆都列給維護者,一筆一列:幹員名(依 `where` 開頭的 id 查 `public/data/index.json` 的 `operators`;召喚物的 id 在 `operators` 的 `summons` 裡,列成「幹員名/召喚物名」)、敘述來源(`where`)、關鍵字名、規則判定(`ruleTypes`)、敘述原文(`text`)、你的判定與一句理由。維護者確認或改掉幾筆後,才把確認後的判定寫成 `review/decisions/<今天日期>.json`:
+**停下**:每一筆都列給維護者,一筆一列:幹員名(依 `where` 開頭的 id 查 `public/data/index.json` 的 `operators`;召喚物的 id 在 `operators` 的 `summons` 裡,列成「幹員名/召喚物名」)、敘述來源(`where`)、關鍵字名、規則判定(`ruleTypes`)、敘述原文(`text`)、你的判定與一句理由。帶 `inherited` 的配對(敘述文字改了,暫時沿用上一版複核過的判定)多列兩項:舊文字(`inherited.oldText`)與新文字的差異,只列改動的字,例如「175.0% → 175%」;沿用的判定(`inherited.types`)。維護者確認或改掉幾筆後,才把確認後的判定寫成 `review/decisions/<今天日期>.json`:
 
 ```json
 [{ "key": "<pending 的 key>", "types": ["apply"] }]
@@ -109,8 +112,8 @@ npm run test:e2e
 
 給維護者一份摘要:
 
-- 兩服的舊版號 → 新版號(第 1 步記下的)。
-- 新增幹員:`public/data/index.json` 有、`git show HEAD:public/data/index.json` 沒有的幹員,列出名稱。
+- 兩服的舊版號 → 新版號(第 1 步記下的);該服沒有新版就寫「未更新」與目前版號。
+- 新增幹員:任一服有新版時才列。`public/data/index.json` 有、`git show HEAD:public/data/index.json` 沒有的幹員,列出名稱。
 - 新術語:名稱、位置、理由(第 4 步)。
 - 複核筆數與維護者改掉的筆數(第 3 步)。
 - 新警告與已消失的警告(第 5 步)。
@@ -128,7 +131,8 @@ git add public/data public/avatars public/skill-icons data
 commit 訊息第一行:
 
 - 任一服有新版:`data: 更新至陸服 <陸服上游版號>、台服 <台服上游版號>`
-- 強制跑且兩服版號都沒變:`data: 重新建置(上游版本未更新:陸服 <版號>、台服 <版號>)`
+- 兩服都沒有新版,處理了待處理項目:`data: 複核(陸服 <版號>、台服 <版號>)`
+- 兩服都沒有新版,也沒有待處理項目(維護者說「強制」才會走到這):`data: 重新建置(上游版本未更新:陸服 <版號>、台服 <版號>)`
 
 內文放第 8 步的摘要。只 commit;push 由維護者自己做。
 
