@@ -17,8 +17,12 @@ npm run test:e2e     # Playwright 煙霧測試(桌機與手機寬度;先 npm run
 
 ## 更新遊戲資料
 
-在 Claude Code session 裡輸入 `/update-data`(或說「強制」照樣完整跑):比對上游版本、建置索引、效果類型複核、
-新術語分組、新警告、新疑似漏標、單元測試與 e2e,最後整次更新放在一個 commit(不 push)。步驟見
+在 Claude Code session 裡輸入 `/update-data`:先 `git pull` 同步 CI 的 commit,比對上游版本、建置索引。
+任一服有新版,或有待處理項目(待複核、未分組、新警告、已消失的已知警告、新疑似漏標、已消失的已知疑似漏標),
+或說「強制」,才往下做效果類型複核、新術語分組、新警告、新疑似漏標、單元測試與 e2e;都沒有就回報
+「已是最新,沒有待處理項目」並結束。複核時,敘述文字改了而沿用上一版判定的配對會附上文字差異與沿用的判定。
+最後整次更新放在一個 commit(不 push):有新版是 `data: 更新至陸服 X、台服 Y`,只處理了待處理項目是
+`data: 複核(陸服 X、台服 Y)`。步驟見
 [.claude/skills/update-data/SKILL.md](.claude/skills/update-data/SKILL.md)。
 
 不在 session 時手動更新:
