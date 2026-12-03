@@ -1,14 +1,15 @@
-// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料,加上 data/ 的維護者清單。
+// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料、data/ 的維護者清單,加上現有索引的資料版本。
 import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Server } from '../src/core/types'
+import type { SearchIndex, Server } from '../src/core/types'
 import type { AuditSeeds } from './audit'
 import type { BuildInput, KeywordGroup, Overrides, PowerList, SupplementKeyword, TermMatch } from './buildIndex'
 import { ROOT } from './paths'
 import type { RawServer } from './raw'
 
 export const CACHE = join(ROOT, '.cache', 'raw')
+const INDEX = join(ROOT, 'public', 'data', 'index.json')
 
 /** 快取裡記錄某個伺服器資料下載時間的檔案。 */
 export const DOWNLOADED_AT = 'downloaded_at.txt'
@@ -44,8 +45,14 @@ export function readData<T>(name: string): Promise<T> {
   return readJson<T>(join(ROOT, 'data', `${name}.json`))
 }
 
-export async function loadBuildInput(): Promise<Required<BuildInput>> {
+/** 現有索引的資料版本;還沒有索引時為 undefined。 */
+async function previousVersions(): Promise<SearchIndex['versions'] | undefined> {
+  return existsSync(INDEX) ? (await readJson<SearchIndex>(INDEX)).versions : undefined
+}
+
+export async function loadBuildInput(): Promise<Required<Omit<BuildInput, 'previousVersions'>> & Pick<BuildInput, 'previousVersions'>> {
   return {
+    previousVersions: await previousVersions(),
     cn: await loadServer('cn'),
     tw: await loadServer('tw'),
     groups: await readData<KeywordGroup[]>('keyword-groups'),
