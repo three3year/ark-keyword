@@ -4,6 +4,7 @@
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { prepareAvatars, prepareSkillIcons } from './images'
+import { politeFetch } from './politeFetch'
 import { attachOperatorFiles, buildIndex, skillIconId, skillIconPath } from './buildIndex'
 import { CACHE, DOWNLOADED_AT, loadBuildInput, readJson } from './input'
 import { diffKnown, KNOWN_LISTS, type KnownList } from './known'
@@ -37,7 +38,7 @@ type ServerKey = keyof typeof SOURCES
 
 async function download(server: ServerKey, file: string): Promise<void> {
   const url = `${SOURCES[server].base}/${file}.json`
-  const res = await fetch(url)
+  const res = await politeFetch(url)
   if (!res.ok) throw new Error(`下載失敗 ${res.status}:${url}`)
   const path = join(CACHE, server, `${file}.json`)
   await mkdir(dirname(path), { recursive: true })
