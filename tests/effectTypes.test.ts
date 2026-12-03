@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest'
-import { type Overrides, buildIndex } from '../build/buildIndex'
+import { type Overrides, type PendingReview, buildIndex } from '../build/buildIndex'
+import type { RawServer } from '../build/raw'
 import { availableTypes, defaultType, query } from '../src/core/query'
-import { EFFECT_TYPES, type EffectType, type SearchIndex, type Server } from '../src/core/types'
-import { COMMON_TERMS, basicSkill, operator, overrideKeyOf, server } from './fixtures'
+import { EFFECT_TYPES, type EffectType, type OperatorFile, type SearchIndex, type Server } from '../src/core/types'
+import { COMMON_TERMS, basicSkill, masteredSkill, operator, overrideKeyOf, server } from './fixtures'
 
 const DODGE = { id: 'dodge', name: '閃避', cn: ['闪避'], tw: ['閃避'], definition: '使攻擊無效' }
 const PULL = { id: 'pull', name: '拉', cn: ['拖拽'], tw: ['拖拽'], definition: '把敵人拉近' }
@@ -210,6 +211,116 @@ describe('覆寫檔與待複核清單', () => {
     const { pending } = buildIndex({ cn: fixture({ 甲: '使敌人<$ba.cold>寒冷</>', 乙: '使敌人<$ba.cold>寒冷</>' }) })
     expect(pending).toHaveLength(1)
     expect(pending[0].where).toHaveLength(2)
+  })
+})
+
+describe('文字改變時沿用複核判定', () => {
+  type Previous = { operatorFiles: OperatorFile[]; overrides: Overrides }
+  const REVIEWED = '使敌人<$ba.cold>寒冷</>'
+  const REVIEWED_TEXT = '使敌人寒冷'
+  /** 規則判定為施加;複核成利用,才看得出沿用。 */
+  const REVIEWED_TYPES: EffectType[] = ['exploit']
+
+  /** 建置一次,把唯一的配對複核成利用,再建置成「上一版」。 */
+  function reviewed(cn: RawServer, tw?: RawServer): Previous {
+    const overrides: Overrides = { [overrideKeyOf(cn)]: { types: REVIEWED_TYPES, reviewed: true } }
+    return buildIndex({ cn, tw, overrides })
+  }
+
+  /** 把上一版的幹員檔與覆寫檔餵回去再建置。 */
+  function rebuild(previous: Previous, cn: RawServer, tw?: RawServer, overrides = previous.overrides) {
+    return buildIndex({ cn, tw, previousOperatorFiles: previous.operatorFiles, overrides })
+  }
+
+  function inheritedOf(out: { pending: PendingReview[] }) {
+    return out.pending.map((p) => [p.keyword, p.text, p.inherited])
+  }
+
+  test('已複核的配對文字改了:效果類型沿用,列入待複核並帶舊文字,覆寫檔多一筆未複核紀錄', () => {
+    const previous = reviewed(fixture({ 甲: REVIEWED }))
+    const out = rebuild(previous, fixture({ 甲: '使敌人<$ba.cold>寒冷</>3秒' }))
+    expect(typesFound(out.index, 'ba.cold')).toEqual(['exploit'])
+    expect(inheritedOf(out)).toEqual([['ba.cold', '使敌人寒冷3秒', { types: ['exploit'], oldText: REVIEWED_TEXT }]])
+    expect(out.overrides).toEqual({
+      ...previous.overrides,
+      [out.pending[0].key]: { types: ['exploit'], reviewed: false, oldText: REVIEWED_TEXT },
+    })
+  })
+
+  test('連續改兩次:效果類型與舊文字都停在已複核的版本,第一次產生的未複核紀錄被清掉', () => {
+    const previous = reviewed(fixture({ 甲: REVIEWED }))
+    const once = rebuild(previous, fixture({ 甲: '使敌人<$ba.cold>寒冷</>3秒' }))
+    const twice = rebuild(once, fixture({ 甲: '使敌人<$ba.cold>寒冷</>5秒' }))
+    expect(typesFound(twice.index, 'ba.cold')).toEqual(['exploit'])
+    expect(inheritedOf(twice)).toEqual([['ba.cold', '使敌人寒冷5秒', { types: ['exploit'], oldText: REVIEWED_TEXT }]])
+    expect(twice.overrides).toEqual({
+      ...previous.overrides,
+      [twice.pending[0].key]: { types: ['exploit'], reviewed: false, oldText: REVIEWED_TEXT },
+    })
+  })
+
+  test('新文字在覆寫檔已有紀錄:用那筆,不沿用', () => {
+    const previous = reviewed(fixture({ 甲: REVIEWED }))
+    const changed = fixture({ 甲: '使敌人<$ba.cold>寒冷</>3秒' })
+    const overrides: Overrides = { ...previous.overrides, [overrideKeyOf(changed)]: { types: ['counter'], reviewed: true } }
+    const out = rebuild(previous, changed, undefined, overrides)
+    expect(typesFound(out.index, 'ba.cold')).toEqual(['counter'])
+    expect(out.pending).toEqual([])
+    expect(out.overrides).toEqual(overrides)
+  })
+
+  test('上一版只是規則判定(沒有覆寫紀錄):不沿用,照現狀列入待複核', () => {
+    const previous = buildIndex({ cn: fixture({ 甲: REVIEWED }) })
+    const out = rebuild(previous, fixture({ 甲: '对<$ba.cold>寒冷</>的敌人伤害提升' }))
+    expect(typesFound(out.index, 'ba.cold')).toEqual(['exploit'])
+    expect(inheritedOf(out)).toEqual([['ba.cold', '对寒冷的敌人伤害提升', undefined]])
+    expect(out.overrides).toEqual({})
+  })
+
+  test('新文字不再含該關鍵字:沒有配對,不沿用;舊的未複核紀錄被清掉', () => {
+    const previous = reviewed(fixture({ 甲: REVIEWED }))
+    const once = rebuild(previous, fixture({ 甲: '使敌人<$ba.cold>寒冷</>3秒' }))
+    const out = rebuild(once, fixture({ 甲: '使敌人<$ba.stun>晕眩</>3秒' }))
+    expect(inheritedOf(out)).toEqual([['ba.stun', '使敌人晕眩3秒', undefined]])
+    expect(out.overrides).toEqual(previous.overrides)
+  })
+
+  test('台服上一版沿用陸服判定,新的台服文字與陸服不一致:沿用陸服上一版已複核的判定', () => {
+    const cn = fixture({ 甲: REVIEWED })
+    const previous = reviewed(cn, fixture({ 甲: '使敵人<$ba.cold>寒冷</>' }))
+    const out = rebuild(previous, cn, fixture({ 甲: '使敵人<$ba.cold>寒冷</>3秒' }))
+    expect(typesFound(out.index, 'ba.cold', 'tw')).toEqual(['exploit'])
+    expect(inheritedOf(out)).toEqual([['ba.cold', '使敵人寒冷3秒', { types: ['exploit'], oldText: REVIEWED_TEXT }]])
+  })
+
+  test('未複核紀錄改成已複核的形狀後再建置:不在待複核清單,也不會被清掉', () => {
+    const previous = reviewed(fixture({ 甲: REVIEWED }))
+    const changed = fixture({ 甲: '使敌人<$ba.cold>寒冷</>3秒' })
+    const once = rebuild(previous, changed)
+    const confirmed: Overrides = { ...once.overrides, [once.pending[0].key]: { types: ['exploit'], reviewed: true } }
+    const out = rebuild(once, changed, undefined, confirmed)
+    expect(out.pending).toEqual([])
+    expect(out.overrides).toEqual(confirmed)
+  })
+
+  test('同一技能的各階段各自沿用自己位置的判定', () => {
+    const skill = (lv7: string, m3: string) =>
+      server({
+        terms: COMMON_TERMS,
+        operators: { char_400_x: operator({ name: '甲', skills: ['sk_0'] }) },
+        skills: [masteredSkill('sk_0', '技', { description: lv7 }, { description: m3 })],
+      })
+    const before = skill('使敌人<$ba.cold>寒冷</>1秒', '使敌人<$ba.cold>寒冷</>2秒')
+    const [lv7, m3] = buildIndex({ cn: before }).pending.map((p) => p.key)
+    const previous = buildIndex({
+      cn: before,
+      overrides: { [lv7]: { types: ['exploit'], reviewed: true }, [m3]: { types: ['counter'], reviewed: true } },
+    })
+    const out = rebuild(previous, skill('使敌人<$ba.cold>寒冷</>3秒', '使敌人<$ba.cold>寒冷</>4秒'))
+    expect(inheritedOf(out)).toEqual([
+      ['ba.cold', '使敌人寒冷3秒', { types: ['exploit'], oldText: '使敌人寒冷1秒' }],
+      ['ba.cold', '使敌人寒冷4秒', { types: ['counter'], oldText: '使敌人寒冷2秒' }],
+    ])
   })
 })
 
