@@ -52,7 +52,7 @@ import type {
 import { isKeywordTerm, isSupplementKeyword, mapRuns, markIds, parseRichText, plainText, toValues, withoutOwnSide } from './richText'
 import { markTextMatches, type TextMatcher } from './textMatch'
 
-function dataVersion(raw: RawServer, previous: DataVersion | undefined): DataVersion {
+function dataVersionWithFirstDownload(raw: RawServer, previous: DataVersion | undefined): DataVersion {
   const version = raw.gamedataConst.dataVersion ?? ''
   return { version, downloadedAt: previous?.version === version ? previous.downloadedAt : raw.downloadedAt }
 }
@@ -117,7 +117,11 @@ export function formatOverrides(overrides: Overrides): string {
   return `{\n${lines.join(',\n')}\n}\n`
 }
 
-/** 待複核的配對:雜湊還不在覆寫檔裡的「敘述 × 關鍵字」。 */
+function overrideKey(hash: string, keyword: string): string {
+  return `${hash}:${keyword}`
+}
+
+/** 待複核的配對:覆寫檔裡沒有、或未複核的「敘述 × 關鍵字」。 */
 export interface PendingReview {
   key: string
   keyword: string
@@ -129,13 +133,17 @@ export interface PendingReview {
   inherited?: { types: EffectType[]; oldText: string }
 }
 
+export interface PreviousBuild {
+  versions?: SearchIndex['versions']
+  operatorFiles: OperatorFile[]
+}
+
 export interface BuildInput extends PerServer<RawServer> {
-  previousVersions?: SearchIndex['versions']
+  previous?: PreviousBuild
   groups?: KeywordGroup[]
   supplements?: SupplementKeyword[]
   termMatches?: TermMatch[]
   overrides?: Overrides
-  previousOperatorFiles?: OperatorFile[]
   /** 維護者清單:談不上效果類型、不當關鍵字的術語 id(隊伍名等);敘述中顯示為一般文字。 */
   excludedTerms?: string[]
   /** 維護者對照:幹員 id → PRTS 頁名。陸服名與其他幹員重複(例如阿米婭的職業形態)時必填。 */
@@ -153,7 +161,8 @@ export interface BuildOutput {
   warnings: string[]
   pending: PendingReview[]
   suspects: Suspect[]
-  overrides: Overrides
+  /** 寫回覆寫檔的內容。 */
+  nextOverrides: Overrides
 }
 
 const UNGROUPED = '未分組'
@@ -169,6 +178,26 @@ interface ModuleLevel3 {
 /** 對某個伺服器產生一段敘述的 runs;該伺服器沒有這段敘述時回傳 undefined。 */
 type Producer = (server: Server) => Run[] | undefined
 
+/** 敘述所屬的幹員;召喚物的敘述另記召喚物 id。 */
+interface Owner {
+  operator: string
+  summon?: string
+}
+
+function ownerId(owner: Owner): string {
+  return owner.summon ?? owner.operator
+}
+
+/** 一個階段在某伺服器的位置,跨建置不變。 */
+type Position = string & { readonly __brand: 'Position' }
+
+/** 建置中出現的一個「敘述 × 關鍵字」配對與它的位置。 */
+interface JudgedPair {
+  key: string
+  keyword: string
+  position: Position
+}
+
 class Builder {
   readonly warnings: string[] = []
   readonly warn = (message: string) => {
@@ -181,14 +210,10 @@ class Builder {
   readonly keywordTerms: Set<string>
   readonly listedPowerIds: PowerId[]
   readonly cnPowerIdByName: Map<string, PowerId>
-  readonly overrides: Overrides
-  readonly usedOverrides = new Set<string>()
-  readonly previousSources: Map<string, string>
-  operatorId = ''
+  readonly judgedPairs: JudgedPair[] = []
 
-  constructor(readonly input: BuildInput) {
-    this.overrides = { ...input.overrides }
-    this.previousSources = judgementSources(input.previousOperatorFiles ?? [])
+  /** overrides:覆寫檔加上這次沿用的紀錄。 */
+  constructor(readonly input: BuildInput, readonly overrides: Overrides) {
     this.excluded = new Set(input.excludedTerms)
     const dicts = [input.cn.gamedataConst.termDescriptionDict, input.tw?.gamedataConst.termDescriptionDict ?? {}]
     this.keywordTerms = new Set(dicts.flatMap((d) => Object.keys(d)).filter((id) => isKeywordTerm(id, this.excluded)))
@@ -233,9 +258,9 @@ class Builder {
       if (forms.has(id)) op.name = `${op.name}(${PROFESSION_LABELS[op.profession]})`
       operators.push(op)
     }
-    const previous = this.input.previousVersions
-    const versions: SearchIndex['versions'] = { cn: dataVersion(cn, previous?.cn) }
-    if (tw) versions.tw = dataVersion(tw, previous?.tw)
+    const previous = this.input.previous?.versions
+    const versions: SearchIndex['versions'] = { cn: dataVersionWithFirstDownload(cn, previous?.cn) }
+    if (tw) versions.tw = dataVersionWithFirstDownload(tw, previous?.tw)
     const keywords = this.keywords(operators)
     return {
       versions,
@@ -282,20 +307,20 @@ class Builder {
   }
 
   operator(id: string, char: RawCharacter): IndexOperator {
-    this.operatorId = id
+    const self: Owner = { operator: id }
     const twChar = this.char('tw', id)
     const modules = this.modules(id)
     const entries: IndexEntry[] = []
 
-    const trait = this.traitEntry(id, modules)
+    const trait = this.traitEntry(self, modules)
     if (trait) entries.push(trait)
     ;(char.talents ?? []).forEach((_, i) => {
-      const entry = this.talentEntry(id, i, modules)
+      const entry = this.talentEntry(self, i, modules)
       if (entry) entries.push(entry)
     })
-    const added = this.addedTalentEntry(id, (char.talents ?? []).length + 1, modules)
+    const added = this.addedTalentEntry(self, (char.talents ?? []).length + 1, modules)
     if (added) entries.push(added)
-    entries.push(...this.skillEntries(id))
+    entries.push(...this.skillEntries(self))
 
     // 召喚物的天賦與技能歸到所屬幹員
     const summons: IndexSummon[] = []
@@ -315,11 +340,12 @@ class Builder {
         if (f.kind === 'skill' && !summon.skills[f.no - 1]?.skillId && summon.skills.some((s) => s.skillId))
           this.warn(`幹員 ${id}:召喚物 ${summonId} 由技能${f.no}召喚,但召喚物技能表第 ${f.no} 格沒有技能`)
       // 依序是召喚物技能、召喚物特性、召喚物天賦
-      const summonEntries: IndexEntry[] = this.skillEntries(summonId, summonSkillSlots(from, summon.skills.length))
-      const trait = this.traitEntry(summonId, [])
+      const owner: Owner = { operator: id, summon: summonId }
+      const summonEntries: IndexEntry[] = this.skillEntries(owner, summonSkillSlots(from, summon.skills.length))
+      const trait = this.traitEntry(owner, [])
       if (trait) summonEntries.push(trait)
       ;(summon.talents ?? []).forEach((_, i) => {
-        const entry = this.talentEntry(summonId, i, [])
+        const entry = this.talentEntry(owner, i, [])
         if (entry) summonEntries.push(entry)
       })
       for (const e of summonEntries) entries.push({ ...e, summon: summonId })
@@ -413,8 +439,8 @@ class Builder {
   // ---------- 技能 ----------
 
   /** slots:召喚物才給,只收這幾格(1 起算),並記在 skills。 */
-  skillEntries(ownerId: string, slots?: Set<number>): IndexEntry[] {
-    const char = this.char('cn', ownerId)!
+  skillEntries(owner: Owner, slots?: Set<number>): IndexEntry[] {
+    const char = this.char('cn', ownerId(owner))!
     const entries: IndexEntry[] = []
     const seen = new Map<string, IndexEntry | undefined>()
     char.skills.forEach((s, i) => {
@@ -428,14 +454,14 @@ class Builder {
       const skillId = s.skillId
       const skill = this.input.cn.skillTable[skillId]
       if (!skill) {
-        this.warn(`${ownerId}:技能表沒有 ${skillId}`)
+        this.warn(`${ownerId(owner)}:技能表沒有 ${skillId}`)
         return
       }
       const no = i + 1
       const stages: IndexStage[] = []
       for (const { kind, index } of skillStages(skill)) {
         const level = (server: Server) => this.raw(server)?.skillTable[skillId]?.levels[index]
-        const stage = this.stage(ownerId, { kind: 'skill', no }, { kind }, (server) => {
+        const stage = this.stage(owner, { kind: 'skill', no }, { kind }, (server) => {
           const lv = level(server)
           if (!lv) return undefined
           return this.parse(lv.description ?? '', skillValues(lv), `${serverPrefix(server)}技能 ${skillId} ${kind}`)
@@ -463,7 +489,8 @@ class Builder {
 
   // ---------- 特性 ----------
 
-  traitEntry(id: string, modules: ModuleLevel3[]): IndexEntry | undefined {
+  traitEntry(owner: Owner, modules: ModuleLevel3[]): IndexEntry | undefined {
+    const id = ownerId(owner)
     const traitRuns = (server: Server) => {
       const char = this.char(server, id)
       if (!char) return undefined
@@ -474,13 +501,13 @@ class Builder {
       if (!raw) return undefined
       return this.parse(raw, toValues(top?.blackboard), `${serverPrefix(server)}幹員 ${id} 特性`)
     }
-    const base = this.stage(id, { kind: 'trait' }, { kind: 'base' }, traitRuns)
+    const base = this.stage(owner, { kind: 'trait' }, { kind: 'base' }, traitRuns)
     if (!base) return undefined
     const stages: IndexStage[] = [base]
     for (const m of modules) {
       const trait = m.trait
       if (!trait) continue
-      const stage = this.stage(id, { kind: 'trait' }, { kind: 'module', module: m.equip.uniEquipId }, (server) => {
+      const stage = this.stage(owner, { kind: 'trait' }, { kind: 'module', module: m.equip.uniEquipId }, (server) => {
         if (server !== 'cn') return undefined
         const where = `模組 ${m.equip.uniEquipId} 特性`
         const values = toValues(trait.blackboard)
@@ -495,12 +522,13 @@ class Builder {
 
   // ---------- 天賦 ----------
 
-  talentEntry(id: string, index: number, modules: ModuleLevel3[]): IndexEntry | undefined {
+  talentEntry(owner: Owner, index: number, modules: ModuleLevel3[]): IndexEntry | undefined {
+    const id = ownerId(owner)
     const no = index + 1
     const visible = (server: Server) =>
       (this.char(server, id)?.talents?.[index]?.candidates ?? []).filter((c) => !c.isHideTalent && c.description)
     const stages: IndexStage[] = []
-    const base = this.stage(id, { kind: 'talent', no }, { kind: 'base' }, (server) => {
+    const base = this.stage(owner, { kind: 'talent', no }, { kind: 'base' }, (server) => {
       const candidates = visible(server)
       if (candidates.length === 0) return undefined
       return this.talentRuns(candidates, (c) => c.description!, `${serverPrefix(server)}幹員 ${id} 天賦${no}`)
@@ -509,7 +537,7 @@ class Builder {
     for (const m of modules) {
       const rewrite = m.talents.get(index)
       if (!rewrite) continue
-      const stage = this.stage(id, { kind: 'talent', no }, { kind: 'module', module: m.equip.uniEquipId }, (server) =>
+      const stage = this.stage(owner, { kind: 'talent', no }, { kind: 'module', module: m.equip.uniEquipId }, (server) =>
         server === 'cn' ? this.talentRuns(rewrite, (c) => c.upgradeDescription!, `模組 ${m.equip.uniEquipId} 天賦${no}`) : undefined,
       )
       if (stage) stages.push(stage)
@@ -523,13 +551,13 @@ class Builder {
    * 模組新增的天賦:併成一段天賦,編號接續幹員原有天賦,每個新增天賦的模組各成一個模組3 階段。
    * 名稱取第一個模組的天賦名;各模組的天賦名不同時發警告。
    */
-  addedTalentEntry(id: string, no: number, modules: ModuleLevel3[]): IndexEntry | undefined {
+  addedTalentEntry(owner: Owner, no: number, modules: ModuleLevel3[]): IndexEntry | undefined {
     const stages: IndexStage[] = []
     const names: string[] = []
     for (const m of modules) {
       const added = m.talents.get(-1)
       if (!added) continue
-      const stage = this.stage(id, { kind: 'talent', no }, { kind: 'module', module: m.equip.uniEquipId }, (server) =>
+      const stage = this.stage(owner, { kind: 'talent', no }, { kind: 'module', module: m.equip.uniEquipId }, (server) =>
         server === 'cn' ? this.talentRuns(added, (c) => c.upgradeDescription!, `模組 ${m.equip.uniEquipId} 新增天賦`) : undefined,
       )
       if (!stage) continue
@@ -538,7 +566,7 @@ class Builder {
     }
     if (stages.length === 0) return undefined
     const distinct = [...new Set(names)]
-    if (distinct.length > 1) this.warn(`幹員 ${id}:各模組新增的天賦名稱不同(${distinct.join('、')}),只顯示第一個`)
+    if (distinct.length > 1) this.warn(`幹員 ${owner.operator}:各模組新增的天賦名稱不同(${distinct.join('、')}),只顯示第一個`)
     return { kind: 'talent', no, name: names[0] || undefined, stages }
   }
 
@@ -586,12 +614,11 @@ class Builder {
     return mapRuns(runs, (r) => (r.k && this.excluded.has(r.k) ? { ...r, k: undefined } : r))
   }
 
-  stage(owner: string, entry: Pick<IndexEntry, 'kind' | 'no'>, head: Pick<IndexStage, 'kind' | 'module'>, produce: Producer): IndexStage | undefined {
+  stage(owner: Owner, entry: Pick<IndexEntry, 'kind' | 'no'>, head: Pick<IndexStage, 'kind' | 'module'>, produce: Producer): IndexStage | undefined {
     const cnRuns = produce('cn')
     if (!cnRuns) return undefined
-    const where = whereOf(owner, entry, head)
-    const summon = owner === this.operatorId ? undefined : owner
-    const position = (server: Server) => positionOf(this.operatorId, { ...entry, summon }, head, server)
+    const where = whereOf(ownerId(owner), entry, head)
+    const position = (server: Server) => positionOf(owner.operator, { ...entry, summon: owner.summon }, head, server)
     const cnPaired = this.finish(cnRuns, 'cn', where, position('cn'))
     const stage: IndexStage = { ...head, cn: withoutEmptySupplements(cnPaired) }
     const twOfficial = this.input.tw ? produce('tw') : undefined
@@ -651,7 +678,7 @@ class Builder {
   warnTwOverrideMismatch(twRuns: Run[], cnHits: IndexText['hits'], where: string) {
     const hash = textHash(plainText(twRuns))
     for (const [keyword, cnTypes] of Object.entries(cnHits)) {
-      const override = this.input.overrides?.[`${hash}:${keyword}`]
+      const override = this.input.overrides?.[overrideKey(hash, keyword)]
       if (!override) continue
       const twTypes = sortTypes(override.types)
       if (twTypes.join() === cnTypes.join()) continue
@@ -659,41 +686,34 @@ class Builder {
     }
   }
 
-  finish(parsed: Run[], server: Server, where: string, position: string): IndexText {
+  finish(parsed: Run[], server: Server, where: string, position: Position): IndexText {
     const runs = markTextMatches(parsed, this.matchers[server])
     const text = plainText(runs)
     const hash = textHash(text)
     const hits: IndexText['hits'] = {}
     for (const [keyword, ruleTypes] of Object.entries(ruleEffectTypes(runs))) {
-      const key = `${hash}:${keyword}`
-      const override = this.overrides[key] ?? this.inherit(key, keyword, position)
-      if (override) this.usedOverrides.add(key)
+      const key = overrideKey(hash, keyword)
+      this.judgedPairs.push({ key, keyword, position })
+      const override = this.overrides[key]
       hits[keyword] = override ? sortTypes(override.types) : ruleTypes
-      if (override?.reviewed) continue
-      const pending = this.pending.get(key)
-      if (pending) {
-        if (!pending.where.includes(where)) pending.where.push(where)
-        continue
-      }
-      const item: PendingReview = { key, keyword, ruleTypes, text, where: [where] }
-      if (override) item.inherited = { types: sortTypes(override.types), oldText: override.oldText ?? '' }
-      this.pending.set(key, item)
+      if (!override?.reviewed) this.addPending({ key, keyword, ruleTypes, text, where: [where] }, override)
     }
     return { runs, hits }
   }
 
-  inherit(key: string, keyword: string, position: string): OverrideRecord | undefined {
-    const oldText = this.previousSources.get(position)
-    if (oldText === undefined) return undefined
-    const source = this.overrides[`${textHash(oldText)}:${keyword}`]
-    if (!source) return undefined
-    const record: OverrideRecord = { types: source.types, reviewed: false, oldText: source.reviewed ? oldText : (source.oldText ?? oldText) }
-    this.overrides[key] = record
-    return record
+  addPending(item: PendingReview, override: OverrideRecord | undefined) {
+    const existing = this.pending.get(item.key)
+    if (existing) {
+      for (const where of item.where) if (!existing.where.includes(where)) existing.where.push(where)
+      return
+    }
+    if (override) item.inherited = { types: sortTypes(override.types), oldText: override.oldText ?? '' }
+    this.pending.set(item.key, item)
   }
 
-  finalOverrides(): Overrides {
-    return Object.fromEntries(Object.entries(this.overrides).filter(([key, o]) => o.reviewed || this.usedOverrides.has(key)))
+  nextOverrides(): Overrides {
+    const judged = new Set(this.judgedPairs.map((p) => p.key))
+    return Object.fromEntries(Object.entries(this.overrides).filter(([key, o]) => o.reviewed || judged.has(key)))
   }
 
   // ---------- 關鍵字 ----------
@@ -754,12 +774,13 @@ function positionOf(
   entry: Pick<IndexEntry, 'kind' | 'no' | 'summon'>,
   stage: Pick<IndexStage, 'kind' | 'module'>,
   server: Server,
-): string {
-  return [operator, entry.summon ?? '', entry.kind, entry.no ?? '', stage.kind, stage.module ?? '', server].join(' ')
+): Position {
+  return [operator, entry.summon ?? '', entry.kind, entry.no ?? '', stage.kind, stage.module ?? '', server].join(' ') as Position
 }
 
-function judgementSources(files: OperatorFile[]): Map<string, string> {
-  const sources = new Map<string, string>()
+/** 位置 → 上一版的判定來源文字;台服沿用陸服判定的位置,來源是陸服文字。 */
+function judgementTextByPosition(files: OperatorFile[]): Map<Position, string> {
+  const sources = new Map<Position, string>()
   for (const file of files)
     for (const entry of file.entries)
       for (const stage of entry.stages) {
@@ -943,8 +964,30 @@ function textHash(text: string): string {
   return createHash('sha1').update(text).digest('hex').slice(0, 16)
 }
 
+/**
+ * 覆寫檔沒有紀錄的配對,同位置上一版判定來源文字與同一關鍵字在覆寫檔有紀錄時,沿用那筆的效果類型。
+ * 先完整建置一次收集所有配對的位置:同一配對出現在多處時,任一處可沿用,所有位置就都用沿用的判定。
+ */
+function inheritedOverrides(input: BuildInput): Overrides {
+  if (!input.previous?.operatorFiles.length) return {}
+  const overrides = input.overrides ?? {}
+  const textAt = judgementTextByPosition(input.previous.operatorFiles)
+  const firstPass = new Builder(input, overrides)
+  firstPass.build()
+  const inherited: Overrides = {}
+  for (const { key, keyword, position } of firstPass.judgedPairs) {
+    if (overrides[key] || inherited[key]) continue
+    const oldText = textAt.get(position)
+    if (oldText === undefined) continue
+    const source = overrides[overrideKey(textHash(oldText), keyword)]
+    if (!source) continue
+    inherited[key] = { types: source.types, reviewed: false, oldText: source.reviewed ? oldText : (source.oldText ?? oldText) }
+  }
+  return inherited
+}
+
 export function buildIndex(input: BuildInput): BuildOutput {
-  const builder = new Builder(input)
+  const builder = new Builder(input, { ...input.overrides, ...inheritedOverrides(input) })
   const index = builder.build()
   const suspects = auditSuspects(builder.operatorFiles, auditTargets(input, builder.keywordTerms, builder.warn))
   return {
@@ -953,7 +996,7 @@ export function buildIndex(input: BuildInput): BuildOutput {
     warnings: builder.warnings,
     pending: [...builder.pending.values()],
     suspects,
-    overrides: builder.finalOverrides(),
+    nextOverrides: builder.nextOverrides(),
   }
 }
 
