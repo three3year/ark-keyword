@@ -17,6 +17,13 @@ npm run test:e2e     # Playwright 煙霧測試(桌機與手機寬度;先 npm run
 
 ## 更新遊戲資料
 
+GitHub Actions 每天 04:00(台灣時間)檢查上游。有新版就建置索引、跑單元測試與 e2e,全部通過後由 github-actions[bot]
+commit 到 main(`data: 更新至陸服 X、台服 Y`)並部署;任一步失敗就不 commit、不部署,GitHub 寄失敗信,隔天再試。
+見 [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml)。
+
+自動上線的資料沒有經過複核:待複核的配對、未分組的術語、新警告與新疑似漏標照樣上線,之後用 `/update-data` 處理。
+main 可能多了自動 commit,本機改東西前先 `git pull`。
+
 在 Claude Code session 裡輸入 `/update-data`:先 `git pull` 同步 CI 的 commit,比對上游版本、建置索引。
 任一服有新版,或有待處理項目(待複核、未分組、新警告、已消失的已知警告、新疑似漏標、已消失的已知疑似漏標),
 或說「強制」,才往下做效果類型複核、新術語分組、新警告、新疑似漏標、單元測試與 e2e;都沒有就回報
