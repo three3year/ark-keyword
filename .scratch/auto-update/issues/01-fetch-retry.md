@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] 一個共用的 fetch 函式,取代上游版本檢查、原始資料下載、圖片下載三處的 `fetch`;呼叫端的行為(404 的處理、錯誤訊息)不變
-- [ ] 重試 429、5xx、網路錯誤,最多試 7 次;有大於 0 的 `Retry-After` 就等它指定的秒數,否則第 n 次失敗後等 min(60 秒, 2^n 秒)再乘 0.5–1.5 的隨機倍數
-- [ ] 不搬同時下載數限制(圖片已限 8 張同時)
-- [ ] Vitest(替換全域 `fetch`、假計時器):429 之後成功、5xx 用完 7 次後回傳最後的回應、遵守 `Retry-After`、網路錯誤會重試且用完後拋出、404 與 403 不重試
-- [ ] `npm test`、`npm run typecheck` 通過;`npm run build-index` 線上跑一次成功
+- [x] 一個共用的 fetch 函式,取代上游版本檢查、原始資料下載、圖片下載三處的 `fetch`;呼叫端的行為(404 的處理、錯誤訊息)不變
+- [x] 重試 429、5xx、網路錯誤,最多試 7 次;有大於 0 的 `Retry-After` 就等它指定的秒數,否則第 n 次失敗後等 min(60 秒, 2^n 秒)再乘 0.5–1.5 的隨機倍數
+- [x] 不搬同時下載數限制(圖片已限 8 張同時)
+- [x] Vitest(替換全域 `fetch`、假計時器):429 之後成功、5xx 用完 7 次後回傳最後的回應、遵守 `Retry-After`、網路錯誤會重試且用完後拋出、404 與 403 不重試
+- [x] `npm test`、`npm run typecheck` 通過;`npm run build-index` 線上跑一次成功
