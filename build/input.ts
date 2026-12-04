@@ -1,11 +1,10 @@
-// 讀取建置索引的輸入:.cache/raw 裡兩服的原始資料,加上 data/ 的維護者清單。
-import { readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Server } from '../src/core/types'
+import type { OperatorFile, SearchIndex, Server } from '../src/core/types'
 import type { AuditSeeds } from './audit'
-import type { BuildInput, KeywordGroup, Overrides, PowerList, SupplementKeyword, TermMatch } from './buildIndex'
-import { ROOT } from './paths'
+import type { BuildInput, KeywordGroup, Overrides, PowerList, PreviousBuild, SupplementKeyword, TermMatch } from './buildIndex'
+import { INDEX_FILE, OPERATORS_DIR, ROOT } from './paths'
 import type { RawServer } from './raw'
 
 export const CACHE = join(ROOT, '.cache', 'raw')
@@ -44,8 +43,23 @@ export function readData<T>(name: string): Promise<T> {
   return readJson<T>(join(ROOT, 'data', `${name}.json`))
 }
 
-export async function loadBuildInput(): Promise<Required<BuildInput>> {
+export interface LoadedPreviousBuild extends PreviousBuild {
+  /** 幹員檔資料夾裡現有的檔名;寫出新幹員檔時刪掉這次沒有的。 */
+  operatorFileNames: string[]
+}
+
+async function loadPreviousBuild(): Promise<LoadedPreviousBuild> {
+  const versions = existsSync(INDEX_FILE) ? (await readJson<SearchIndex>(INDEX_FILE)).versions : undefined
+  const operatorFileNames = existsSync(OPERATORS_DIR) ? await readdir(OPERATORS_DIR) : []
+  const operatorFiles = await Promise.all(
+    operatorFileNames.filter((name) => name.endsWith('.json')).map((name) => readJson<OperatorFile>(join(OPERATORS_DIR, name))),
+  )
+  return { versions, operatorFiles, operatorFileNames }
+}
+
+export async function loadBuildInput(): Promise<Required<BuildInput> & { previous: LoadedPreviousBuild }> {
   return {
+    previous: await loadPreviousBuild(),
     cn: await loadServer('cn'),
     tw: await loadServer('tw'),
     groups: await readData<KeywordGroup[]>('keyword-groups'),

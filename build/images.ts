@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import sharp from 'sharp'
+import { politeFetch } from './politeFetch'
 import { DATA_SOURCES, rawBase } from '../src/core/sources'
 
 const SOURCE = rawBase(DATA_SOURCES.images)
@@ -31,7 +32,7 @@ function cachePath(cacheDir: string, candidate: string): string {
 async function fetchOriginal(cacheDir: string, candidate: string): Promise<string | undefined> {
   const path = cachePath(cacheDir, candidate)
   if (existsSync(path)) return path
-  const res = await fetch(`${SOURCE}/${candidate.split('/').map(encodeURIComponent).join('/')}.png`)
+  const res = await politeFetch(`${SOURCE}/${candidate.split('/').map(encodeURIComponent).join('/')}.png`)
   if (res.status === 404) return undefined
   if (!res.ok) throw new Error(`圖片下載失敗 ${res.status}:${candidate}`)
   await writeFile(path, Buffer.from(await res.arrayBuffer()))

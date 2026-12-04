@@ -16,6 +16,24 @@ describe('頁尾項目', () => {
     ])
   })
 
+  test('版號和現有索引相同時,沿用現有索引的下載時間', () => {
+    const versions = { cn: { version: '78.2.0', downloadedAt: '2026-10-01T00:00:00Z' }, tw: { version: '51.4.0', downloadedAt: '2026-10-02T00:00:00Z' } }
+    const { index } = buildIndex({ cn: cn(), tw: tw(), previous: { versions, operatorFiles: [] } })
+    expect(footerItems(index).map((i) => i.downloadedAt)).toEqual(['2026-10-01 08:00(UTC+8)', '2026-10-02 08:00(UTC+8)', undefined])
+  })
+
+  test('版號和現有索引不同時,用這次的下載時間', () => {
+    const versions = { cn: { version: '78.1.0', downloadedAt: '2026-10-01T00:00:00Z' }, tw: { version: '51.4.0', downloadedAt: '2026-10-02T00:00:00Z' } }
+    const { index } = buildIndex({ cn: cn(), tw: tw(), previous: { versions, operatorFiles: [] } })
+    expect(footerItems(index).map((i) => i.downloadedAt)).toEqual(['2026-10-19 12:14(UTC+8)', '2026-10-02 08:00(UTC+8)', undefined])
+  })
+
+  test('現有索引沒有該服時,用這次的下載時間', () => {
+    const versions = { cn: { version: '78.2.0', downloadedAt: '2026-10-01T00:00:00Z' } }
+    const { index } = buildIndex({ cn: cn(), tw: tw(), previous: { versions, operatorFiles: [] } })
+    expect(footerItems(index).map((i) => i.downloadedAt)).toEqual(['2026-10-01 08:00(UTC+8)', '2026-10-19 01:05(UTC+8)', undefined])
+  })
+
   test('沒有台服資料時不列台服', () => {
     const { index } = buildIndex({ cn: cn() })
     expect(footerItems(index).map((i) => i.label)).toEqual(['陸服', '頭像與圖示'])

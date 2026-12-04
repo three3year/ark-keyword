@@ -1,17 +1,15 @@
 // 維護者在本機執行:抓陸服與台服原始資料 → 建置索引 → 寫進 public/data/index.json 與 public/data/operators/。
 //   npm run build-index            重新下載原始資料
 //   npm run build-index:offline    沿用 .cache/raw 裡已下載的資料
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { prepareAvatars, prepareSkillIcons } from './images'
-import { attachOperatorFiles, buildIndex, skillIconId, skillIconPath } from './buildIndex'
+import { politeFetch } from './politeFetch'
+import { attachOperatorFiles, buildIndex, formatOverrides, skillIconId, skillIconPath } from './buildIndex'
 import { CACHE, DOWNLOADED_AT, loadBuildInput, readJson } from './input'
 import { diffKnown, KNOWN_LISTS, type KnownList } from './known'
-import { REVIEW_DIR, ROOT } from './paths'
+import { INDEX_FILE, OPERATORS_DIR, OVERRIDES_FILE, REVIEW_DIR, ROOT } from './paths'
 import { DATA_SOURCES, rawBase } from '../src/core/sources'
-
-const OUT_INDEX = join(ROOT, 'public', 'data', 'index.json')
-const OUT_OPERATORS = join(ROOT, 'public', 'data', 'operators')
 
 const SOURCES = {
   cn: {
@@ -37,7 +35,7 @@ type ServerKey = keyof typeof SOURCES
 
 async function download(server: ServerKey, file: string): Promise<void> {
   const url = `${SOURCES[server].base}/${file}.json`
-  const res = await fetch(url)
+  const res = await politeFetch(url)
   if (!res.ok) throw new Error(`下載失敗 ${res.status}:${url}`)
   const path = join(CACHE, server, `${file}.json`)
   await mkdir(dirname(path), { recursive: true })
@@ -57,7 +55,7 @@ async function main() {
 
   const input = await loadBuildInput()
   const { cn } = input
-  const { index, operatorFiles, warnings, pending, suspects } = buildIndex(input)
+  const { index, operatorFiles, warnings, pending, suspects, nextOverrides } = buildIndex(input)
 
   // 頭像:職業形態(阿米婭)沒有專屬頭像時改用預設形態
   const formDefault = new Map<string, string>()
@@ -84,19 +82,21 @@ async function main() {
 
   // 幹員檔:整個資料夾換成這次建置的檔案
   const files = attachOperatorFiles(index, operatorFiles)
-  await mkdir(OUT_OPERATORS, { recursive: true })
-  for (const name of await readdir(OUT_OPERATORS)) if (!files.has(`data/operators/${name}`)) await rm(join(OUT_OPERATORS, name))
+  await mkdir(OPERATORS_DIR, { recursive: true })
+  for (const name of input.previous.operatorFileNames) if (!files.has(`data/operators/${name}`)) await rm(join(OPERATORS_DIR, name))
   for (const [path, json] of files) await writeFile(join(ROOT, 'public', path), json)
 
-  await mkdir(dirname(OUT_INDEX), { recursive: true })
+  await mkdir(dirname(INDEX_FILE), { recursive: true })
   const json = JSON.stringify(index)
-  await writeFile(OUT_INDEX, json)
+  await writeFile(INDEX_FILE, json)
   console.log(`索引:${index.operators.length} 位幹員、${index.keywords.length} 個關鍵字,${(json.length / 1024).toFixed(0)} KB`)
   console.log(`幹員檔:${files.size} 個;技能圖示:${icons.size} 個`)
 
+  await writeFile(OVERRIDES_FILE, formatOverrides(nextOverrides))
   await mkdir(REVIEW_DIR, { recursive: true })
   await writeFile(join(REVIEW_DIR, 'pending-review.json'), JSON.stringify(pending, null, 1))
-  console.log(`待複核:${pending.length} 個配對(review/pending-review.json)`)
+  const inherited = pending.filter((p) => p.inherited).length
+  console.log(`待複核:${pending.length} 個配對,其中 ${inherited} 個沿用上一版的判定(review/pending-review.json)`)
   await writeFile(KNOWN_LISTS.suspects.all, JSON.stringify(suspects, null, 1))
   await reportKnown(KNOWN_LISTS.suspects, suspects, (s) => s.key, (s) => `${s.key}(${s.where})`)
   await writeFile(KNOWN_LISTS.warnings.all, warnings.join('\n') + '\n')

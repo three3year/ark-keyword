@@ -1,23 +1,29 @@
-# 推上 main 時建置並部署到 GitHub Pages(repo 設定 Pages 來源須為「GitHub Actions」)
+# repo 設定 Pages 來源須為「GitHub Actions」。
+# 用 GITHUB_TOKEN push 不會再觸發 push 事件,所以部署在同一次執行裡完成。
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
+      timezone: "Asia/Taipei"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.flags.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,14 +31,63 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
+
+      - name: 檢查上游資料版本
+        id: upstream
+        if: github.event_name != 'push' && github.ref == 'refs/heads/main'
+        run: npm run check-upstream
+
+      - name: 決定要不要更新資料、建置網站、部署
+        id: flags
+        run: |
+          echo "update_data=${{ steps.upstream.outputs.updated == 'true' }}" >> "$GITHUB_OUTPUT"
+          echo "build_site=${{ github.event_name == 'push' || github.ref != 'refs/heads/main' || steps.upstream.outputs.updated == 'true' }}" >> "$GITHUB_OUTPUT"
+          echo "publish=${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || steps.upstream.outputs.updated == 'true') }}" >> "$GITHUB_OUTPUT"
+
+      - name: 建置索引
+        if: steps.flags.outputs.update_data == 'true'
+        run: npm run build-index
+
+      - name: 單元測試
+        if: steps.flags.outputs.update_data == 'true'
+        run: npm test
+
+      - name: 建置網站
+        if: steps.flags.outputs.build_site == 'true'
+        run: npm run build
+
+      - name: 安裝 Playwright 瀏覽器
+        if: steps.flags.outputs.update_data == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: e2e 測試
+        if: steps.flags.outputs.update_data == 'true'
+        run: npm run test:e2e
+
+      - name: commit 新資料並 push 到 main(push 被拒就失敗,隔天排程重試)
+        if: steps.flags.outputs.update_data == 'true'
+        env:
+          CN: ${{ steps.upstream.outputs.cn }}
+          TW: ${{ steps.upstream.outputs.tw }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data public/avatars public/skill-icons data/effect-overrides.json
+          git commit -m "data: 更新至陸服 ${CN}、台服 ${TW}"
+          git push origin HEAD:main
+
       - uses: actions/upload-pages-artifact@v3
+        if: steps.flags.outputs.build_site == 'true'
         with:
           path: dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
